@@ -30,6 +30,7 @@
   --toast-bg: #121a2b;
   --row-hover: rgba(255, 255, 255, .015);
   --sidebar-bg: rgba(10, 14, 24, .72);
+  --topbar-bg: rgba(8, 11, 18, .6);
   --scroll-thumb: #24304a;
   --spinner-track: #2a3654;
   --backdrop: rgba(4, 7, 13, .66);
@@ -68,6 +69,7 @@
   --toast-bg: #ffffff;
   --row-hover: rgba(23, 35, 60, .035);
   --sidebar-bg: rgba(255, 255, 255, .82);
+  --topbar-bg: rgba(255, 255, 255, .82);
   --scroll-thumb: #cdd6e5;
   --spinner-track: #d8e0ee;
   --backdrop: rgba(24, 34, 54, .32);
@@ -135,7 +137,7 @@ button { font: inherit; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .topbar {
   display: flex; align-items: center; gap: 12px; padding: 16px 26px;
-  border-bottom: 1px solid var(--line); background: rgba(8, 11, 18, .6);
+  border-bottom: 1px solid var(--line); background: var(--topbar-bg);
   position: sticky; top: 0; z-index: 20; backdrop-filter: blur(12px);
 }
 .topbar h2 { font-size: 17px; margin: 0; font-weight: 620; letter-spacing: .2px; }
