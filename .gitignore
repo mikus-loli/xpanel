@@ -1,0 +1,9 @@
+bin/
+dist/
+.run/
+.gopath/
+.gocache/
+*.db
+*.db-shm
+*.db-wal
+.gh_xpanel_token

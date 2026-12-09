@@ -1,0 +1,57 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build release bundles
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          set -eu
+          VERSION="${GITHUB_REF_NAME}"
+          mkdir -p out/bin
+          for platform in linux/amd64 linux/arm64 linux/arm; do
+            GOOS="${platform%/*}"
+            GOARCH="${platform#*/}"
+            GOARM=""
+            if [ "$GOARCH" = "arm" ]; then GOARM=7; fi
+            BIN=out/bin
+            rm -rf "$BIN"; mkdir -p "$BIN"
+            LDFLAGS="-s -w -X main.version=${VERSION}"
+            GOOS=$GOOS GOARCH=$GOARCH GOARM=$GOARM go build -trimpath -ldflags "$LDFLAGS" -o "$BIN/xpanel" ./cmd/panel
+            GOOS=$GOOS GOARCH=$GOARCH GOARM=$GOARM go build -trimpath -ldflags "$LDFLAGS" -o "$BIN/xpanel-agent" ./cmd/agent
+            pkg="xpanel-${GOOS}-${GOARCH}"
+            rm -rf "out/$pkg"; mkdir -p "out/$pkg/bin"
+            cp "$BIN/xpanel" "$BIN/xpanel-agent" "out/$pkg/bin/"
+            cp -r deploy "out/$pkg/"
+            cp README.md "out/$pkg/"
+            tar -C out -czf "out/${pkg}.tar.gz" "$pkg"
+            rm -rf "out/$pkg" "$BIN"
+          done
+          ( cd out && sha256sum ./*.tar.gz > SHA256SUMS )
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: xpanel ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            out/*.tar.gz
+            out/SHA256SUMS
