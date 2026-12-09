@@ -55,6 +55,7 @@ need() { command -v "$1" >/dev/null 2>&1 || die "缺少命令: $1"; }
 need curl
 need tar
 need uname
+need bash
 
 ARCH="$(uname -m)"
 case "$ARCH" in
@@ -99,10 +100,10 @@ if [ "$ROLE" = "agent" ]; then
   chmod 0755 "$PKG/bin/xray"
   ARGS="--panel $PANEL --token $TOKEN"
   [ -n "$DATA" ] && ARGS="$ARGS --data-dir $DATA"
-  sh "$PKG/deploy/install-agent.sh" $ARGS
+  bash "$PKG/deploy/install-agent.sh" $ARGS
 else
   [ "$ROLE" = "panel" ] || die "未知 role: $ROLE"
   ARGS="--port $PORT"
   [ -n "$DATA" ] && ARGS="$ARGS --data-dir $DATA"
-  sh "$PKG/deploy/install-panel.sh" $ARGS
+  bash "$PKG/deploy/install-panel.sh" $ARGS
 fi
