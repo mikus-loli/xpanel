@@ -95,7 +95,7 @@ if [ "$ROLE" = "agent" ]; then
   else
     die "需要 unzip 或 python3 解压 Xray"
   fi
-  [ -x "$PKG/bin/xray" ] || die "Xray 解压失败"
+  [ -f "$PKG/bin/xray" ] || die "Xray 解压失败"
   chmod 0755 "$PKG/bin/xray"
   ARGS="--panel $PANEL --token $TOKEN"
   [ -n "$DATA" ] && ARGS="$ARGS --data-dir $DATA"
