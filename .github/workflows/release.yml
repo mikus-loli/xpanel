@@ -25,7 +25,7 @@ jobs:
           CGO_ENABLED: '0'
         run: |
           set -eu
-          VERSION="${GITHUB_REF_NAME}"
+          VERSION="${GITHUB_REF_NAME#v}"
           mkdir -p out/bin
           for platform in linux/amd64 linux/arm64 linux/arm; do
             GOOS="${platform%/*}"
