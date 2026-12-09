@@ -31,6 +31,7 @@
   --row-hover: rgba(255, 255, 255, .015);
   --sidebar-bg: rgba(10, 14, 24, .72);
   --topbar-bg: rgba(8, 11, 18, .6);
+  --nav-bg: rgba(9, 13, 22, .92);
   --scroll-thumb: #24304a;
   --spinner-track: #2a3654;
   --backdrop: rgba(4, 7, 13, .66);
@@ -70,6 +71,7 @@
   --row-hover: rgba(23, 35, 60, .035);
   --sidebar-bg: rgba(255, 255, 255, .82);
   --topbar-bg: rgba(255, 255, 255, .82);
+  --nav-bg: rgba(255, 255, 255, .92);
   --scroll-thumb: #cdd6e5;
   --spinner-track: #d8e0ee;
   --backdrop: rgba(24, 34, 54, .32);
@@ -277,7 +279,7 @@ textarea.input { resize: vertical; min-height: 74px; font-family: var(--mono); f
 .toast.ok { border-left-color: var(--accent-2); }
 
 /* ---------- 图表 ---------- */
-.chart { width: 100%; height: 132px; display: block; }
+.chart { width: 100%; height: 142px; display: block; }
 .chart-legend { display: flex; gap: 16px; color: var(--muted); font-size: 12px; margin-top: 8px; }
 .chart-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; }
 
@@ -294,7 +296,7 @@ textarea.input { resize: vertical; min-height: 74px; font-family: var(--mono); f
   .grid2 { grid-template-columns: 1fr; }
   .mobile-nav {
     display: flex; position: fixed; bottom: 0; left: 0; right: 0; z-index: 40;
-    background: rgba(9, 13, 22, .92); backdrop-filter: blur(16px); border-top: 1px solid var(--line);
+    background: var(--nav-bg); backdrop-filter: blur(16px); border-top: 1px solid var(--line);
     padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
   }
   .mobile-nav a { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0; color: var(--muted); font-size: 11px; }

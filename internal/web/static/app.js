@@ -381,11 +381,12 @@ function chartSVG(labels, ups, downs) {
   const ticks = n > 4 ? [0, Math.floor((n - 1) / 2), n - 1] : [0, n - 1];
   let axis = '';
   for (const i of ticks) {
-    const x = pad + i * bw + bw / 2;
-    const anchor = i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle';
-    axis += `<text x="${x.toFixed(1)}" y="${H - 0.5}" font-size="9" fill="${cAxis}" text-anchor="${anchor}">${labels[i]}</text>`;
+    const isLast = i === n - 1, isFirst = i === 0;
+    const x = isLast ? W - 2 : isFirst ? pad : pad + i * bw + bw / 2;
+    const anchor = isFirst ? 'start' : isLast ? 'end' : 'middle';
+    axis += `<text x="${x.toFixed(1)}" y="${H + 9}" font-size="9" fill="${cAxis}" text-anchor="${anchor}">${labels[i]}</text>`;
   }
-  return `<svg class="chart" viewBox="0 0 ${W} ${H + 12}" preserveAspectRatio="none">${bars}${axis}</svg>`;
+  return `<svg class="chart" viewBox="0 0 ${W} ${H + 14}" preserveAspectRatio="none">${bars}${axis}</svg>`;
 }
 
 async function renderOverview() {
@@ -739,7 +740,7 @@ async function renderUsers() {
        <button class="btn btn-ghost btn-sm" id="refresh">${icon('refresh', 15)}</button>
      </div>
      <div class="panel-body flush"><table class="table"><thead><tr>
-       <th>用户</th><th>状态</th><th>用量</th><th>到期</th><th>订阅</th><th></th>
+       <th>用户</th><th>状态</th><th>用量</th><th>到期</th><th>订阅</th><th style="text-align:right">操作</th>
      </tr></thead><tbody id="user-rows">${rows}</tbody></table></div></div>`,
     `<button class="btn btn-primary" id="add-user">${icon('plus', 16)} 新建用户</button>`);
 
