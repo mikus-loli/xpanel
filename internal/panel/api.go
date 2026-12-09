@@ -10,6 +10,9 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -29,10 +32,11 @@ type Server struct {
 	store   *store.Store
 	version string
 	started time.Time
+	dataDir string
 }
 
-func New(st *store.Store, version string) *Server {
-	return &Server{store: st, version: version, started: time.Now()}
+func New(st *store.Store, version, dataDir string) *Server {
+	return &Server{store: st, version: version, started: time.Now(), dataDir: dataDir}
 }
 
 // Handler 组装完整路由。
@@ -51,9 +55,11 @@ func (s *Server) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("DELETE /api/nodes/{id}", s.auth(s.handleDeleteNode))
 	mux.HandleFunc("POST /api/nodes/{id}/token", s.auth(s.handleRotateToken))
 	mux.HandleFunc("POST /api/nodes/{id}/regen", s.auth(s.handleRegenNode))
+	mux.HandleFunc("POST /api/nodes/{id}/move", s.auth(s.handleMoveNode))
 	mux.HandleFunc("GET /api/nodes/{id}/config", s.auth(s.handleNodeConfig))
 	mux.HandleFunc("GET /api/users", s.auth(s.handleListUsers))
 	mux.HandleFunc("POST /api/users", s.auth(s.handleCreateUser))
+	mux.HandleFunc("POST /api/users/bulk", s.auth(s.handleBulkUsers))
 	mux.HandleFunc("GET /api/users/{id}", s.auth(s.handleGetUser))
 	mux.HandleFunc("PATCH /api/users/{id}", s.auth(s.handleUpdateUser))
 	mux.HandleFunc("DELETE /api/users/{id}", s.auth(s.handleDeleteUser))
@@ -62,6 +68,10 @@ func (s *Server) Handler(static http.Handler) http.Handler {
 	mux.HandleFunc("GET /api/settings", s.auth(s.handleGetSettings))
 	mux.HandleFunc("PUT /api/settings", s.auth(s.handleUpdateSettings))
 	mux.HandleFunc("POST /api/password", s.auth(s.handleChangePassword))
+	mux.HandleFunc("PUT /api/admin", s.auth(s.handleRenameAdmin))
+	mux.HandleFunc("GET /api/status", s.auth(s.handleStatus))
+	mux.HandleFunc("GET /api/backup", s.auth(s.handleBackup))
+	mux.HandleFunc("POST /api/restore", s.auth(s.handleRestore))
 
 	// 节点 agent
 	mux.HandleFunc("POST /api/agent/sync", s.handleAgentSync)
@@ -791,6 +801,197 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// ---------- 面板维护 ----------
+
+func (s *Server) handleMoveNode(w http.ResponseWriter, r *http.Request) {
+	id, ok := idFrom(r)
+	if !ok {
+		writeErr(w, 400, "无效的节点 ID")
+		return
+	}
+	var req struct {
+		Dir string `json:"dir"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, 400, "请求格式不正确")
+		return
+	}
+	if req.Dir != "up" && req.Dir != "down" {
+		writeErr(w, 400, "dir 只能是 up 或 down")
+		return
+	}
+	if err := s.store.MoveNode(id, req.Dir); err != nil {
+		writeErr(w, 400, "调整排序失败："+err.Error())
+		return
+	}
+	nodes, _ := s.store.ListNodes()
+	writeJSON(w, 200, map[string]any{"nodes": nodes})
+}
+
+func (s *Server) handleBulkUsers(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs    []int64 `json:"ids"`
+		Action string  `json:"action"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, 400, "请求格式不正确")
+		return
+	}
+	if len(req.IDs) == 0 {
+		writeErr(w, 400, "请选择用户")
+		return
+	}
+	if len(req.IDs) > 500 {
+		writeErr(w, 400, "一次最多操作 500 个用户")
+		return
+	}
+	done := 0
+	bump := false
+	for _, id := range req.IDs {
+		u, err := s.store.GetUser(id)
+		if err != nil {
+			continue
+		}
+		switch req.Action {
+		case "enable":
+			if u.Enabled {
+				continue
+			}
+			u.Enabled = true
+			if err := s.store.UpdateUser(u); err != nil {
+				continue
+			}
+			bump = true
+		case "disable":
+			if !u.Enabled {
+				continue
+			}
+			u.Enabled = false
+			if err := s.store.UpdateUser(u); err != nil {
+				continue
+			}
+			bump = true
+		case "reset":
+			if err := s.store.ResetUserUsage(id); err != nil {
+				continue
+			}
+		case "delete":
+			if err := s.store.DeleteUser(id); err != nil {
+				continue
+			}
+			s.store.DeleteUserUsage(id)
+			bump = true
+		default:
+			writeErr(w, 400, "不支持的操作")
+			return
+		}
+		done++
+	}
+	if bump {
+		s.bumpAllNodes()
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "count": done})
+}
+
+func (s *Server) handleRenameAdmin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Username string `json:"username"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, 400, "请求格式不正确")
+		return
+	}
+	name := strings.TrimSpace(req.Username)
+	if len(name) < 2 || len(name) > 32 {
+		writeErr(w, 400, "用户名长度需在 2-32 位")
+		return
+	}
+	if err := s.store.UpdateAdminUsername(name); err != nil {
+		writeErr(w, 500, "修改用户名失败")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "username": name})
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	dbPath := filepath.Join(s.dataDir, "xpanel.db")
+	var dbSize int64
+	if fi, err := os.Stat(dbPath); err == nil {
+		dbSize = fi.Size()
+	}
+	total, enabled, _ := s.store.CountUsers()
+	nodes, _ := s.store.ListNodes()
+	up, down := s.store.TotalUsage()
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	writeJSON(w, 200, map[string]any{
+		"version":      s.version,
+		"started_at":   s.started.Unix(),
+		"uptime_secs":  int64(time.Since(s.started).Seconds()),
+		"db_path":      dbPath,
+		"db_size":      dbSize,
+		"users":        total,
+		"users_on":     enabled,
+		"nodes":        len(nodes),
+		"traffic_up":   up,
+		"traffic_down": down,
+		"goroutines":   runtime.NumGoroutine(),
+		"mem_alloc":    mem.Alloc,
+		"go_version":   runtime.Version(),
+		"admin":        s.store.AdminUsername(),
+	})
+}
+
+func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
+	tmp := filepath.Join(s.dataDir, ".backup.db")
+	_ = os.Remove(tmp)
+	if _, err := s.store.DB().Exec(`VACUUM INTO '` + strings.ReplaceAll(tmp, "'", "''") + `'`); err != nil {
+		writeErr(w, 500, "导出备份失败："+err.Error())
+		return
+	}
+	defer os.Remove(tmp)
+	fi, err := os.Stat(tmp)
+	if err != nil {
+		writeErr(w, 500, "备份文件不存在")
+		return
+	}
+	f, err := os.Open(tmp)
+	if err != nil {
+		writeErr(w, 500, "读取备份失败")
+		return
+	}
+	defer f.Close()
+	name := "xpanel-" + time.Now().Format("20060102-150405") + ".db"
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	w.Header().Set("Content-Length", strconv.FormatInt(fi.Size(), 10))
+	_, _ = io.Copy(w, f)
+}
+
+func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(r.Body, 128<<20))
+	if err != nil {
+		writeErr(w, 400, "读取上传内容失败")
+		return
+	}
+	if len(body) < 512 || string(body[:16]) != "SQLite format 3\x00" {
+		writeErr(w, 400, "不是有效的 SQLite 备份文件")
+		return
+	}
+	tmp := filepath.Join(s.dataDir, ".restore.db")
+	if err := os.WriteFile(tmp, body, 0o600); err != nil {
+		writeErr(w, 500, "保存备份失败")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "restart": true})
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		log.Println("应用数据库恢复，进程退出等待重启…")
+		os.Exit(1)
+	}()
 }
 
 // ---------- agent ----------

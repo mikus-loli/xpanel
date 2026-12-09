@@ -108,7 +108,8 @@ func (s *Store) migrate() error {
 			last_net_down   INTEGER NOT NULL DEFAULT 0,
 			error           TEXT NOT NULL DEFAULT '',
 			note            TEXT NOT NULL DEFAULT '',
-			created_at      INTEGER NOT NULL
+			created_at      INTEGER NOT NULL,
+			sort_order      INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE TABLE IF NOT EXISTS users (
 			id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -145,6 +146,34 @@ func (s *Store) migrate() error {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return fmt.Errorf("migrate: %w", err)
 		}
+	}
+	// 旧库补 sort_order 列，并按 id 初始化顺序。
+	hasSort := false
+	rows, err := s.db.Query(`PRAGMA table_info(nodes)`)
+	if err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return fmt.Errorf("migrate: %w", err)
+		}
+		if name == "sort_order" {
+			hasSort = true
+		}
+	}
+	rows.Close()
+	if !hasSort {
+		if _, err := s.db.Exec(`ALTER TABLE nodes ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
+	}
+	if _, err := s.db.Exec(`UPDATE nodes SET sort_order = id WHERE sort_order = 0`); err != nil {
+		return fmt.Errorf("migrate: %w", err)
 	}
 	return nil
 }
@@ -249,6 +278,11 @@ func (s *Store) AdminUsername() string {
 	return u
 }
 
+func (s *Store) UpdateAdminUsername(username string) error {
+	_, err := s.db.Exec(`UPDATE admins SET username = ? WHERE id = 1`, username)
+	return err
+}
+
 func (s *Store) CreateSession(ttl time.Duration, ua string) (string, error) {
 	tok := randToken(32)
 	_, err := s.db.Exec(`INSERT INTO sessions(token, created_at, expires_at, ua) VALUES(?, ?, ?, ?)`,
@@ -315,12 +349,13 @@ type Node struct {
 	Error          string  `json:"error"`
 	Note           string  `json:"note"`
 	CreatedAt      int64   `json:"created_at"`
+	SortOrder      int64   `json:"sort_order"`
 }
 
 const nodeCols = `id, name, address, port, transport, security, sni, dest, path, private_key, public_key,
 	short_id, flow, cert_pem, key_pem, token, enabled, config_version, applied_version, status,
 	last_seen, hostname, os, arch, agent_version, xray_version, cpu_pct, mem_pct, uptime_secs,
-	net_up, net_down, last_net_up, last_net_down, error, note, created_at`
+	net_up, net_down, last_net_up, last_net_down, error, note, created_at, sort_order`
 
 func scanNode(sc interface{ Scan(...any) error }) (*Node, error) {
 	n := &Node{}
@@ -328,7 +363,7 @@ func scanNode(sc interface{ Scan(...any) error }) (*Node, error) {
 		&n.Path, &n.PrivateKey, &n.PublicKey, &n.ShortID, &n.Flow, &n.CertPEM, &n.KeyPEM, &n.Token,
 		&n.Enabled, &n.ConfigVersion, &n.AppliedVersion, &n.Status, &n.LastSeen, &n.Hostname,
 		&n.OS, &n.Arch, &n.AgentVersion, &n.XrayVersion, &n.CPUPct, &n.MemPct, &n.UptimeSecs,
-		&n.NetUp, &n.NetDown, &n.LastNetUp, &n.LastNetDown, &n.Error, &n.Note, &n.CreatedAt)
+		&n.NetUp, &n.NetDown, &n.LastNetUp, &n.LastNetDown, &n.Error, &n.Note, &n.CreatedAt, &n.SortOrder)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +371,7 @@ func scanNode(sc interface{ Scan(...any) error }) (*Node, error) {
 }
 
 func (s *Store) ListNodes() ([]*Node, error) {
-	rows, err := s.db.Query(`SELECT ` + nodeCols + ` FROM nodes ORDER BY id`)
+	rows, err := s.db.Query(`SELECT ` + nodeCols + ` FROM nodes ORDER BY sort_order, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -370,13 +405,16 @@ func (s *Store) CreateNode(n *Node) error {
 	if n.Status == "" {
 		n.Status = StatusNever
 	}
+	var maxSort int64
+	_ = s.db.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM nodes`).Scan(&maxSort)
+	n.SortOrder = maxSort + 1
 	res, err := s.db.Exec(`INSERT INTO nodes(name, address, port, transport, security, sni, dest, path,
 		private_key, public_key, short_id, flow, cert_pem, key_pem, token, enabled, config_version,
-		applied_version, status, created_at, note)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		applied_version, status, created_at, note, sort_order)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		n.Name, n.Address, n.Port, n.Transport, n.Security, n.SNI, n.Dest, n.Path,
 		n.PrivateKey, n.PublicKey, n.ShortID, n.Flow, n.CertPEM, n.KeyPEM, n.Token, n.Enabled,
-		n.ConfigVersion, n.AppliedVersion, n.Status, now(), n.Note)
+		n.ConfigVersion, n.AppliedVersion, n.Status, now(), n.Note, n.SortOrder)
 	if err != nil {
 		return err
 	}
@@ -397,6 +435,54 @@ func (s *Store) UpdateNode(n *Node) error {
 func (s *Store) DeleteNode(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM nodes WHERE id = ?`, id)
 	return err
+}
+
+// MoveNode 按 dir（up/down）调整节点在列表中的排序。
+func (s *Store) MoveNode(id int64, dir string) error {
+	rows, err := s.db.Query(`SELECT id, sort_order FROM nodes ORDER BY sort_order, id`)
+	if err != nil {
+		return err
+	}
+	type pair struct{ id, sort int64 }
+	var list []pair
+	for rows.Next() {
+		var p pair
+		if err := rows.Scan(&p.id, &p.sort); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, p)
+	}
+	rows.Close()
+	idx := -1
+	for i, p := range list {
+		if p.id == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return errors.New("节点不存在")
+	}
+	swap := idx - 1
+	if dir == "down" {
+		swap = idx + 1
+	}
+	if swap < 0 || swap >= len(list) {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE nodes SET sort_order = ? WHERE id = ?`, list[swap].sort, list[idx].id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE nodes SET sort_order = ? WHERE id = ?`, list[idx].sort, list[swap].id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) RotateNodeToken(id int64) (string, error) {
@@ -629,7 +715,7 @@ func (s *Store) TrafficSeries(days int) ([]int64, []int64, error) {
 }
 
 func (s *Store) TopUsers(limit int) ([]*User, error) {
-	rows, err := s.db.Query(`SELECT ` + userCols + ` FROM users
+	rows, err := s.db.Query(`SELECT `+userCols+` FROM users
 		ORDER BY (used_up + used_down) DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err

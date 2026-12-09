@@ -40,6 +40,7 @@ func main() {
 	if err := os.MkdirAll(*dataDir, 0o750); err != nil {
 		log.Fatalf("创建数据目录失败: %v", err)
 	}
+	applyPendingRestore(*dataDir)
 	st, err := store.Open(filepath.Join(*dataDir, "xpanel.db"))
 	if err != nil {
 		log.Fatalf("打开数据库失败: %v", err)
@@ -56,7 +57,7 @@ func main() {
 		_ = st.SetSetting("sync_interval", "10")
 	}
 
-	srv := panel.New(st, version)
+	srv := panel.New(st, version, *dataDir)
 
 	go func() {
 		for range time.Tick(20 * time.Second) {
@@ -89,6 +90,36 @@ func main() {
 	if err != nil && err != http.ErrServerClosed {
 		log.Fatalf("服务退出: %v", err)
 	}
+}
+
+// applyPendingRestore 在启动时应用上传的备份文件（上传后进程会退出等待重启）。
+func applyPendingRestore(dataDir string) {
+	pending := filepath.Join(dataDir, ".restore.db")
+	fi, err := os.Stat(pending)
+	if err != nil || fi.Size() < 512 {
+		return
+	}
+	head := make([]byte, 16)
+	f, err := os.Open(pending)
+	if err != nil {
+		return
+	}
+	_, _ = f.Read(head)
+	f.Close()
+	if string(head) != "SQLite format 3\x00" {
+		log.Printf("忽略无效的恢复文件 %s", pending)
+		_ = os.Remove(pending)
+		return
+	}
+	db := filepath.Join(dataDir, "xpanel.db")
+	_ = os.Remove(db + "-wal")
+	_ = os.Remove(db + "-shm")
+	_ = os.Remove(db)
+	if err := os.Rename(pending, db); err != nil {
+		log.Printf("应用恢复文件失败: %v", err)
+		return
+	}
+	log.Printf("已应用上传的数据库备份")
 }
 
 func ensureAdmin(st *store.Store, dataDir, user, pass string) error {

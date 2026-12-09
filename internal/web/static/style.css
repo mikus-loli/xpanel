@@ -328,3 +328,15 @@ textarea.input { resize: vertical; min-height: 74px; font-family: var(--mono); f
 .seg button { border: 0; background: none; color: var(--text-2); padding: 6px 14px; border-radius: 8px; cursor: pointer; font-size: 13px; }
 .seg button.on { background: var(--panel); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, .18); }
 :root[data-theme="light"] .seg button.on { box-shadow: 0 1px 3px rgba(23, 35, 60, .14); }
+
+/* 卡片跳转与批量操作（第二轮完善） */
+a.stat-card { text-decoration: none; color: inherit; display: block; }
+a.stat-card:hover { border-color: var(--hover-line); transform: translateY(-1px); }
+.node-card.off { opacity: .6; }
+.node-card.off:hover { opacity: .8; }
+.bulk-bar { display: none; gap: 6px; align-items: center; flex-wrap: wrap; }
+.table td.sel { width: 34px; padding-right: 0; }
+@media (max-width: 760px) {
+  .table td.sel { padding: 3px 0 0; }
+  .table td.sel::before { content: none; }
+}

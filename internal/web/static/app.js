@@ -120,12 +120,16 @@ function nodeStatus(n) {
   return { text: '未接入', cls: 'never' };
 }
 
-async function api(method, path, body) {
+async function api(method, path, body, opts) {
+  opts = opts || {};
   const res = await fetch(path, {
     method,
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', 'X-XP-Request': '1' },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    headers: {
+      'Content-Type': opts.raw ? 'application/octet-stream' : 'application/json',
+      'X-XP-Request': '1',
+    },
+    body: body === undefined ? undefined : (opts.raw ? body : JSON.stringify(body)),
   });
   const text = await res.text();
   let data = null;
@@ -155,6 +159,8 @@ const ICONS = {
   trash: '<path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>',
   back: '<path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/>',
   qr: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14h1M14 20h1M18 18h3v3h-3z"/>',
+  download: '<path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 21h16"/>',
+  upload: '<path d="M12 21V9"/><path d="M7 14l5-5 5 5"/><path d="M4 3h16"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/>',
   shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
 };
@@ -401,7 +407,12 @@ async function renderOverview() {
     ['用户', String(t.users), `启用 ${t.users_active} 人`, 'users'],
     ['今日流量', fmtBytes(t.today_up + t.today_down), `↑ ${fmtBytes(t.today_up)} ↓ ${fmtBytes(t.today_down)}`, 'overview'],
     ['累计流量', fmtBytes(t.up + t.down), `近 14 天 ${fmtBytes(t.series_up + t.series_down)}`, 'overview'],
-  ].map(([label, value, sub]) => `
+  ].map(([label, value, sub, href]) => href && href !== 'overview' ? `
+    <a class="stat-card" href="#/${href}">
+      <div class="stat-label">${esc(label)}</div>
+      <div class="stat-value">${esc(value)}</div>
+      <div class="stat-sub">${esc(sub)}</div>
+    </a>` : `
     <div class="stat-card">
       <div class="stat-label">${esc(label)}</div>
       <div class="stat-value">${esc(value)}</div>
@@ -471,10 +482,11 @@ async function renderNodes() {
 
   const grid = nodes.length ? nodes.map(n => {
     const st = nodeStatus(n);
-    return `<div class="node-card" data-id="${n.id}">
+    return `<div class="node-card${n.enabled ? '' : ' off'}" data-id="${n.id}">
       <div class="node-top">
         <span class="status-dot ${st.cls}"></span>
         <span class="node-name">${esc(n.name)}</span>
+        ${n.enabled ? '' : '<span class="chip warn">已停用</span>'}
         <span class="spacer" style="flex:1"></span>
         <span class="chip">${esc(n.transport)}/${esc(n.security)}</span>
       </div>
@@ -489,6 +501,10 @@ async function renderNodes() {
         <span class="chip">配置 v${n.config_version}</span>
         ${n.applied_version === n.config_version && n.config_version > 0 ? '<span class="chip ok">已同步</span>' : '<span class="chip warn">待同步</span>'}
         <span class="chip">${esc(relTime(n.last_seen))}</span>
+        <span class="spacer" style="flex:1"></span>
+        <button class="btn btn-ghost btn-sm" data-move="up" title="上移">↑</button>
+        <button class="btn btn-ghost btn-sm" data-move="down" title="下移">↓</button>
+        <button class="btn btn-ghost btn-sm" data-toggle="${n.enabled ? '0' : '1'}">${n.enabled ? '停用' : '启用'}</button>
       </div>
     </div>`;
   }).join('') : `<div class="empty" style="grid-column:1/-1">还没有节点，添加后在节点上运行 agent 即可接入。</div>`;
@@ -498,7 +514,23 @@ async function renderNodes() {
     `<button class="btn btn-primary" id="add-node">${icon('plus', 16)} 添加节点</button>`);
 
   document.getElementById('add-node').onclick = openAddNode;
-  document.querySelectorAll('.node-card').forEach(el => el.onclick = () => { location.hash = '#/nodes/' + el.dataset.id; });
+  document.querySelectorAll('.node-card').forEach(el => {
+    const id = el.dataset.id;
+    el.onclick = () => { location.hash = '#/nodes/' + id; };
+    el.querySelectorAll('[data-move]').forEach(b => {
+      b.onclick = async e => {
+        e.stopPropagation();
+        try { await api('POST', '/api/nodes/' + id + '/move', { dir: b.dataset.move }); renderNodes(); }
+        catch (ex) { toast(ex.message, 'err'); }
+      };
+    });
+    const tg = el.querySelector('[data-toggle]');
+    if (tg) tg.onclick = async e => {
+      e.stopPropagation();
+      try { await api('PATCH', '/api/nodes/' + id, { enabled: tg.dataset.toggle === '1' }); renderNodes(); }
+      catch (ex) { toast(ex.message, 'err'); }
+    };
+  });
 }
 
 function nodeFormHTML(n) {
@@ -709,39 +741,40 @@ function formInlineNode(n) {
 
 /* ---------------- 用户 ---------------- */
 
+const usersUI = { q: '', status: 'all', sort: 'created', sel: new Set() };
+let usersCache = [];
+
 async function renderUsers() {
   stopAutoRefresh();
+  const qs = usersUI.q ? '?q=' + encodeURIComponent(usersUI.q) : '';
   let d;
-  try { d = await api('GET', '/api/users'); } catch (e) { return; }
-  const users = d.users || [];
-
-  const rows = users.length ? users.map(u => {
-    const st = userStatus(u);
-    const { used, total, pct } = quotaInfo(u);
-    return `<tr class="clickable" data-id="${u.id}">
-      <td data-label="用户"><b>${esc(u.name)}</b>${u.note ? `<div class="meta" style="color:var(--muted);font-size:12px">${esc(u.note)}</div>` : ''}</td>
-      <td data-label="状态"><span class="chip ${st.cls}">${esc(st.text)}</span></td>
-      <td data-label="用量" style="min-width:150px">
-        <div style="display:flex;justify-content:space-between;font-size:12.5px">
-          <span>已用 ${fmtBytes(used)}</span><span style="color:var(--muted)">${total ? '总计 ' + fmtBytes(total) : '不限量'}</span></div>
-        ${total ? `<div class="progress ${pct > 90 ? 'bad' : pct > 70 ? 'warn' : ''}" style="margin-top:5px"><i style="width:${pct.toFixed(1)}%"></i></div>` : ''}
-      </td>
-      <td data-label="到期">${u.expires_at ? fmtDay(u.expires_at) : '永久'}</td>
-      <td data-label="订阅"><button class="btn btn-sm" data-sub="${u.id}">${icon('qr', 14)} 订阅</button></td>
-      <td data-label="操作"><div class="actions" style="justify-content:flex-end">
-        <a class="btn btn-ghost btn-sm" href="#/users/${u.id}">详情</a></div></td>
-    </tr>`;
-  }).join('') : `<tr><td colspan="6"><div class="empty">还没有用户，先创建一个。</div></td></tr>`;
-
+  try { d = await api('GET', '/api/users' + qs); } catch (e) { return; }
+  usersCache = d.users || [];
+  usersUI.sel.clear();
   shell('users', '用户',
-    `<div class="panel"><div class="panel-head">
-       <input class="input" id="search" placeholder="搜索用户名或备注" style="max-width:260px">
-       <div class="spacer"></div>
-       <button class="btn btn-ghost btn-sm" id="refresh">${icon('refresh', 15)}</button>
+    `<div class="panel"><div class="panel-head" style="flex-wrap:wrap">
+       <input class="input" id="search" placeholder="搜索用户名或备注" style="max-width:220px" value="${esc(usersUI.q)}">
+       <select class="input" id="status-filter" style="max-width:130px">
+         <option value="all">全部状态</option>
+         <option value="ok">正常</option>
+         <option value="disabled">已禁用</option>
+         <option value="expired">已到期</option>
+         <option value="quota">流量用尽</option>
+       </select>
+       <select class="input" id="sort-by" style="max-width:140px">
+         <option value="created">按创建时间</option>
+         <option value="used">按用量</option>
+         <option value="expires">按到期时间</option>
+         <option value="name">按名称</option>
+       </select>
+       <span class="spacer"></span>
+       <div class="bulk-bar" id="bulk-bar"></div>
+       <button class="btn btn-ghost btn-sm" id="refresh" title="刷新">${icon('refresh', 15)}</button>
      </div>
      <div class="panel-body flush"><table class="table"><thead><tr>
+       <th style="width:34px"><input type="checkbox" id="sel-all" title="全选"></th>
        <th>用户</th><th>状态</th><th>用量</th><th>到期</th><th>订阅</th><th style="text-align:right">操作</th>
-     </tr></thead><tbody id="user-rows">${rows}</tbody></table></div></div>`,
+     </tr></thead><tbody id="user-rows"></tbody></table></div></div>`,
     `<button class="btn btn-primary" id="add-user">${icon('plus', 16)} 新建用户</button>`);
 
   document.getElementById('add-user').onclick = openAddUser;
@@ -751,28 +784,51 @@ async function renderUsers() {
   search.oninput = () => {
     clearTimeout(timer);
     timer = setTimeout(async () => {
-      const q = search.value.trim();
-      const r = await api('GET', '/api/users?q=' + encodeURIComponent(q));
-      renderUserRows(r.users || []);
-      bindUserRows();
+      usersUI.q = search.value.trim();
+      const qs2 = usersUI.q ? '?q=' + encodeURIComponent(usersUI.q) : '';
+      const r = await api('GET', '/api/users' + qs2);
+      usersCache = r.users || [];
+      renderUserRows(usersCache);
     }, 250);
   };
-  bindUserRows();
-  document.querySelectorAll('[data-sub]').forEach(btn => btn.onclick = async e => {
-    e.stopPropagation();
-    const id = btn.dataset.sub;
-    const r = await api('GET', '/api/users/' + id + '/subscription');
-    showSubModal(r);
-  });
+  document.getElementById('status-filter').onchange = e => { usersUI.status = e.target.value; renderUserRows(usersCache); };
+  document.getElementById('sort-by').onchange = e => { usersUI.sort = e.target.value; renderUserRows(usersCache); };
+  document.getElementById('sel-all').onchange = e => {
+    const shown = [...document.querySelectorAll('#user-rows input[data-pick]')].map(x => Number(x.dataset.pick));
+    if (e.target.checked) shown.forEach(id => usersUI.sel.add(id)); else shown.forEach(id => usersUI.sel.delete(id));
+    renderUserRows(usersCache);
+  };
+  renderUserRows(usersCache);
+}
+
+function userStatusKey(u) {
+  if (!u.enabled) return 'disabled';
+  if (u.expires_at > 0 && u.expires_at <= Date.now() / 1000) return 'expired';
+  const { used, total } = quotaInfo(u);
+  if (total > 0 && used >= total) return 'quota';
+  return 'ok';
 }
 
 function renderUserRows(users) {
   const tb = document.getElementById('user-rows');
   if (!tb) return;
-  tb.innerHTML = users.length ? users.map(u => {
+  const statusSel = document.getElementById('status-filter');
+  if (statusSel) statusSel.value = usersUI.status;
+  const sortSel = document.getElementById('sort-by');
+  if (sortSel) sortSel.value = usersUI.sort;
+
+  let list = users.slice();
+  if (usersUI.status !== 'all') list = list.filter(u => userStatusKey(u) === usersUI.status);
+  if (usersUI.sort === 'used') list.sort((a, b) => quotaInfo(b).used - quotaInfo(a).used);
+  else if (usersUI.sort === 'expires') list.sort((a, b) => (a.expires_at || 0) - (b.expires_at || 0));
+  else if (usersUI.sort === 'name') list.sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-Hans-CN'));
+  else list.sort((a, b) => b.id - a.id);
+
+  tb.innerHTML = list.length ? list.map(u => {
     const st = userStatus(u);
     const { used, total, pct } = quotaInfo(u);
     return `<tr class="clickable" data-id="${u.id}">
+      <td class="sel" data-label=""><input type="checkbox" data-pick="${u.id}" ${usersUI.sel.has(u.id) ? 'checked' : ''}></td>
       <td data-label="用户"><b>${esc(u.name)}</b>${u.note ? `<div class="meta" style="color:var(--muted);font-size:12px">${esc(u.note)}</div>` : ''}</td>
       <td data-label="状态"><span class="chip ${st.cls}">${esc(st.text)}</span></td>
       <td data-label="用量" style="min-width:150px">
@@ -785,18 +841,65 @@ function renderUserRows(users) {
       <td data-label="操作"><div class="actions" style="justify-content:flex-end">
         <a class="btn btn-ghost btn-sm" href="#/users/${u.id}">详情</a></div></td>
     </tr>`;
-  }).join('') : `<tr><td colspan="6"><div class="empty">没有匹配的用户</div></td></tr>`;
+  }).join('') : `<tr><td colspan="7"><div class="empty">${users.length ? '没有符合筛选条件的用户' : '还没有用户，先创建一个。'}</div></td></tr>`;
+
+  const selAll = document.getElementById('sel-all');
+  if (selAll) {
+    const shown = [...tb.querySelectorAll('input[data-pick]')];
+    selAll.checked = shown.length > 0 && shown.every(x => x.checked);
+  }
+  bindUserRows();
 }
 
 function bindUserRows() {
   document.querySelectorAll('#user-rows tr[data-id]').forEach(tr => {
     tr.onclick = () => { location.hash = '#/users/' + tr.dataset.id; };
   });
+  document.querySelectorAll('#user-rows input[data-pick]').forEach(cb => {
+    cb.onclick = e => e.stopPropagation();
+    cb.onchange = () => {
+      const id = Number(cb.dataset.pick);
+      if (cb.checked) usersUI.sel.add(id); else usersUI.sel.delete(id);
+      updateBulkBar();
+      const selAll = document.getElementById('sel-all');
+      if (selAll) {
+        const shown = [...document.querySelectorAll('#user-rows input[data-pick]')];
+        selAll.checked = shown.length > 0 && shown.every(x => x.checked);
+      }
+    };
+  });
   document.querySelectorAll('[data-sub]').forEach(btn => btn.onclick = async e => {
     e.stopPropagation();
     const r = await api('GET', '/api/users/' + btn.dataset.sub + '/subscription');
     showSubModal(r);
   });
+  updateBulkBar();
+}
+
+function updateBulkBar() {
+  const bar = document.getElementById('bulk-bar');
+  if (!bar) return;
+  const n = usersUI.sel.size;
+  bar.style.display = n ? 'flex' : 'none';
+  bar.innerHTML = n ? `
+    <span class="hint" style="color:var(--muted);font-size:12px;margin-right:4px">已选 ${n}</span>
+    <button class="btn btn-sm" data-bulk="enable">启用</button>
+    <button class="btn btn-sm" data-bulk="disable">停用</button>
+    <button class="btn btn-sm" data-bulk="reset">重置流量</button>
+    <button class="btn btn-sm btn-danger" data-bulk="delete">删除</button>` : '';
+  bar.querySelectorAll('[data-bulk]').forEach(b => b.onclick = () => bulkUsers(b.dataset.bulk));
+}
+
+async function bulkUsers(action) {
+  const ids = [...usersUI.sel];
+  if (!ids.length) return;
+  const label = { enable: '启用', disable: '停用', reset: '重置流量', delete: '删除' }[action] || action;
+  if (action === 'delete' && !await confirmDialog('批量删除', `确定删除选中的 ${ids.length} 个用户？该操作不可恢复。`, true)) return;
+  try {
+    const r = await api('POST', '/api/users/bulk', { ids, action });
+    toast('已' + label + ' ' + r.count + ' 个用户', 'ok');
+    renderUsers();
+  } catch (e) { toast(e.message, 'err'); }
 }
 
 function openAddUser() {
@@ -984,6 +1087,8 @@ async function renderSettings() {
   let d;
   try { d = await api('GET', '/api/settings'); } catch (e) { return; }
   const s = d.settings || {};
+  let st = null;
+  try { st = await api('GET', '/api/status'); } catch (e) { /* 状态信息非关键 */ }
 
   shell('settings', '设置',
     `<div class="panel"><div class="panel-head"><h3>面板</h3></div>
@@ -1014,7 +1119,38 @@ async function renderSettings() {
             <div class="field"><label>新密码（至少 8 位）</label><input class="input" type="password" name="new" autocomplete="new-password"></div>
           </div>
           <div style="display:flex;justify-content:flex-end"><button class="btn btn-primary btn-sm">修改密码</button></div>
+        </form>
+        <hr style="border:0;border-top:1px solid var(--line);margin:16px 0">
+        <form id="rename-form">
+          <div class="grid2">
+            <div class="field"><label>管理员用户名</label>
+              <input class="input" name="username" value="${esc((st && st.admin) || (state.me && state.me.username) || '')}" placeholder="2-32 位"></div>
+          </div>
+          <div style="display:flex;justify-content:flex-end"><button class="btn btn-sm">保存用户名</button></div>
         </form></div></div>
+
+      <div class="panel"><div class="panel-head"><h3>系统状态</h3></div>
+        <div class="panel-body">${st ? `<div class="kv">
+          <div><div class="k">控制面版本</div><div class="v">v${esc(st.version)}</div></div>
+          <div><div class="k">运行时长</div><div class="v">${fmtUptime(st.uptime_secs)}</div></div>
+          <div><div class="k">数据库大小</div><div class="v">${fmtBytes(st.db_size)}</div></div>
+          <div><div class="k">数据库路径</div><div class="v mono" style="overflow-wrap:anywhere">${esc(st.db_path)}</div></div>
+          <div><div class="k">用户 / 启用</div><div class="v">${st.users} / ${st.users_on}</div></div>
+          <div><div class="k">节点</div><div class="v">${st.nodes} 台</div></div>
+          <div><div class="k">内存占用</div><div class="v">${fmtBytes(st.mem_alloc)}</div></div>
+          <div><div class="k">Go 版本</div><div class="v mono">${esc(st.go_version)}</div></div>
+        </div>` : '<div class="empty">状态信息加载失败</div>'}</div></div>
+
+      <div class="panel"><div class="panel-head"><h3>数据库备份</h3></div>
+        <div class="panel-body">
+          <p style="color:var(--text-2);margin-top:0">导出 SQLite 数据库作为完整备份；恢复会覆盖当前全部数据并自动重启面板。</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <button class="btn btn-sm" id="backup-btn">${icon('download', 15)} 下载备份</button>
+            <label class="btn btn-sm" style="cursor:pointer">${icon('upload', 15)} 恢复备份
+              <input type="file" id="restore-file" accept=".db,application/octet-stream" style="display:none">
+            </label>
+          </div>
+        </div></div>
 
       <div class="panel"><div class="panel-head"><h3>节点接入</h3></div>
         <div class="panel-body">
@@ -1053,6 +1189,30 @@ async function renderSettings() {
       await api('POST', '/api/password', { old: f.get('old'), new: f.get('new') });
       toast('密码已修改', 'ok');
       e.target.reset();
+    } catch (ex) { toast(ex.message, 'err'); }
+  };
+  document.getElementById('rename-form').onsubmit = async e => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      const r = await api('PUT', '/api/admin', { username: f.get('username') });
+      state.me.username = r.username;
+      toast('用户名已修改', 'ok');
+      renderSettings();
+    } catch (ex) { toast(ex.message, 'err'); }
+  };
+  document.getElementById('backup-btn').onclick = () => { window.location = '/api/backup'; };
+  document.getElementById('restore-file').onchange = async e => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    if (!await confirmDialog('恢复备份', '将用所选备份覆盖当前全部数据，面板会自动重启。确定继续？', true)) {
+      e.target.value = ''; return;
+    }
+    try {
+      const buf = await file.arrayBuffer();
+      await api('POST', '/api/restore', buf, { raw: true });
+      toast('备份已上传，面板正在重启…', 'ok');
+      setTimeout(() => location.reload(), 4000);
     } catch (ex) { toast(ex.message, 'err'); }
   };
 }

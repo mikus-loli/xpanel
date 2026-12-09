@@ -179,9 +179,9 @@ func Build(n *store.Node, users []*store.User) (*Result, error) {
 	}
 
 	cfg := map[string]any{
-		"log": map[string]any{"loglevel": "warning", "access": "none"},
-		"stats":                                 map[string]any{},
-		"api":                                   map[string]any{"tag": APITag, "services": []string{"StatsService"}},
+		"log":   map[string]any{"loglevel": "warning", "access": "none"},
+		"stats": map[string]any{},
+		"api":   map[string]any{"tag": APITag, "services": []string{"StatsService"}},
 		"policy": map[string]any{
 			"levels": map[string]any{
 				"0": map[string]any{"statsUserUplink": true, "statsUserDownlink": true},
